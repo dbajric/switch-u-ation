@@ -1,0 +1,181 @@
+substitutions:
+  toggle_button_pin: GPIO16
+  led_pin: GPIO17
+  relay_pin: GPIO5
+  sel_pin: GPIO18
+  cf_pin: GPIO4
+  cf1_pin: GPIO19
+  voltage_divider: "2330.6341820630487"
+  current_resistor: "0.0009639156870998437"
+  current_multiply: "1.062283499641073"
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+  project:
+    name: Switch-u-Ation.SQR441U1WHW
+    version: "1.0"
+
+esp32:
+  board: esp32dev
+  framework:
+    type: esp-idf
+    version: recommended
+
+api:
+  # The default (15min) restarts the device whenever Home Assistant is offline,
+  # which would disturb the load.
+  reboot_timeout: 0s
+
+wifi:
+  ap:
+    password: !secret ap_password
+
+ota:
+  platform: esphome
+  password: !secret ota_password
+
+captive_portal:
+
+time:
+  - platform: sntp
+    id: sntp_time
+    timezone: ${timezone | default('America/Los_Angeles')}
+    servers:
+      - ${ntp_server | default('pool.ntp.org')}
+      - time.cloudflare.com
+
+logger:
+
+button:
+  - platform: restart
+    id: restart_button
+    name: "Restart"
+  - platform: factory_reset
+    id: factory_reset_button
+    internal: true # Hide from Home Assistant
+
+sensor:
+  - platform: hlw8012
+    model: HLW8012
+    sel_pin:
+      number: ${sel_pin}
+      inverted: true
+    cf_pin: ${cf_pin}
+    cf1_pin: ${cf1_pin}
+    current:
+      name: "Current"
+      filters:
+        - multiply: ${current_multiply}
+    voltage:
+      name: "Voltage"
+    power:
+      name: "Power"
+    current_resistor: ${current_resistor}
+    voltage_divider: ${voltage_divider}
+    change_mode_every: 3
+    update_interval: 5s
+  - platform: uptime
+    type: seconds
+    name: "Uptime"
+  - platform: wifi_signal
+    name: "WiFi Signal Strength"
+    update_interval: 60s
+
+script:
+  - id: factory_reset_hold
+    mode: restart
+    then:
+      - delay: 20s
+      - logger.log: "Toggle button held for 20s - performing factory reset"
+      - button.press: factory_reset_button
+
+binary_sensor:
+  - platform: gpio
+    id: toggle_button
+    internal: true
+    name: "Toggle Button"
+    pin:
+      number: ${toggle_button_pin}
+      inverted: true
+      mode:
+        input: true
+        pullup: true
+    filters:
+      - delayed_on: 10ms
+      - delayed_off: 10ms
+    on_press:
+      then:
+        - script.execute: factory_reset_hold
+    on_release:
+      then:
+        - script.stop: factory_reset_hold
+        - switch.toggle: relay
+
+output:
+  - platform: gpio
+    id: led
+    pin: ${led_pin}
+
+select:
+  - platform: template
+    id: led_behavior
+    name: "LED Behavior"
+    entity_category: config
+    options:
+      - "On when relay on"  # index=0
+      - "On when relay off" # index=1
+      - "Always off"        # index=2
+    set_action:
+      - lambda: |-
+          int index = 0; // Default to "On when relay on"
+
+          auto option = id(led_behavior).index_of(x);
+          if (option.has_value()) {
+            index = option.value();
+          }
+
+          bool relay_on = id(relay).state == true;
+          bool relay_off = id(relay).state == false;
+
+          if (relay_on && index == 0) { // "On when relay on"
+            id(led).turn_on();
+          } else if (relay_off && index == 1) { // "On when relay off"
+            id(led).turn_on();
+          } else {
+            id(led).turn_off();
+          }
+
+          id(led_behavior).publish_state(x);
+    initial_option: "On when relay on"
+    restore_value: true
+
+switch:
+  - platform: gpio
+    id: relay
+    name: "Relay"
+    pin:
+      number: ${relay_pin}
+      # GPIO5 is an ESP32 strapping pin, but it is where the stock board wires
+      # the relay, so there is no alternative. Deliberate — do not "fix".
+      ignore_strapping_warning: true
+    device_class: 'outlet'
+    restore_mode: RESTORE_DEFAULT_OFF
+    on_turn_on:
+      then:
+        - lambda: |-
+            auto index = id(led_behavior).active_index().value();
+            if(index == 0) {
+              id(led).turn_on();
+            } else {
+              id(led).turn_off();
+            }
+    on_turn_off:
+      then:
+        - lambda: |-
+            auto index = id(led_behavior).active_index().value();
+            if(index == 1) {
+              id(led).turn_on();
+            } else {
+              id(led).turn_off();
+            }

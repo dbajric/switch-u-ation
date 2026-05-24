@@ -1,0 +1,5 @@
+Language: Cpp
+BasedOnStyle: Google
+Standard: Auto
+BreakBeforeBraces: Allman
+ColumnLimit: 120

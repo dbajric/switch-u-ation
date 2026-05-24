@@ -1,0 +1,19 @@
+# ⚠️ SAFETY WARNING: This device is wired directly to mains (line) voltage,
+# which can cause lethal electric shock and fire. Disconnect power at the
+# breaker before opening or wiring the device, and never connect a USB-serial
+# adapter while it has any connection to mains. Flashing custom firmware voids
+# the manufacturer's warranty and safety certifications; you assume all risk.
+# Read the full safety warning in README.md before proceeding.
+
+packages:
+  device_base: !include common/legrand/switch.yaml
+
+substitutions:
+  name: legrand-switch-example
+  friendly_name: Example Legrand Switch
+
+# Comment this section out to disable API encryption.
+# Make sure to set an encryption key in secrets.yaml.
+api:
+  encryption:
+    key: !secret api_encryption_key

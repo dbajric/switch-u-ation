@@ -1,0 +1,11 @@
+# Gitignore settings for ESPHome
+/.esphome/
+/**/__pycache__
+secrets.yaml
+
+# Ignore device builder files
+.device-builder*
+
+# The dashboard's "Device Builder" also inits its own local git repo here
+# (config version history) — unrelated to this project's repo, never commit it.
+/.git/

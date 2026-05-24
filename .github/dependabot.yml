@@ -1,0 +1,12 @@
+# Keeps the SHA-pinned actions in workflows/ up to date. Black, clang-format and
+# editorconfig-checker are pinned inside shell commands, which Dependabot does
+# not read, so update those by hand.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]

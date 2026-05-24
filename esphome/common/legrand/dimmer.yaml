@@ -1,0 +1,229 @@
+#substitutions:
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+  project:
+    name: Switch-u-Ation.WWMRL51WH
+    version: "1.0"
+
+esp32:
+  variant: esp32c3
+  framework:
+    type: esp-idf
+    version: recommended
+
+api:
+  # The default (15min) restarts the device whenever Home Assistant is offline,
+  # which would disturb the load.
+  reboot_timeout: 0s
+
+wifi:
+  ap:
+    password: !secret ap_password
+
+ota:
+  platform: esphome
+  password: !secret ota_password
+
+captive_portal:
+
+time:
+  - platform: sntp
+    id: sntp_time
+    timezone: ${timezone | default('America/Los_Angeles')}
+    servers:
+      - ${ntp_server | default('pool.ntp.org')}
+      - time.cloudflare.com
+
+logger:
+
+preferences:
+  flash_write_interval: 1s
+
+button:
+  - platform: restart
+    id: restart_button
+    name: "Restart"
+  - platform: factory_reset
+    id: factory_reset_button
+    internal: true # Hide from Home Assistant
+
+sensor:
+  - platform: uptime
+    type: seconds
+    name: Uptime
+  - platform: wifi_signal
+    name: "WiFi Signal Strength"
+    update_interval: 60s
+
+uart:
+  id: uart_bus
+  tx_pin: GPIO18
+  rx_pin: GPIO19
+  baud_rate: 19200
+
+globals:
+  # Accumulates incoming bytes until a full 55 AA <cmd> <value> frame is found.
+  - id: legrand_rx_buffer
+    type: std::vector<uint8_t>
+    restore_value: false
+  # Last on/off state we believe the device has (-1 = unknown, 0 = off, 1 = on).
+  # Used to avoid echoing a device-originated report straight back to the device.
+  - id: legrand_known_on_state
+    type: int8_t
+    restore_value: false
+    initial_value: "-1"
+  # Last brightness level (1-100) we believe the device has; 0 = unknown/unset,
+  # which never collides with a real level so the first write always goes out.
+  - id: legrand_known_level
+    type: uint8_t
+    restore_value: false
+    initial_value: "0"
+
+  - id: from_device
+    type: bool
+    restore_value: false
+    initial_value: "false"
+
+output:
+  - platform: template
+    id: dimmer_brightness
+    type: float
+    write_action:
+      - lambda: |-
+          ESP_LOGD("legrand.dimmer", "Set brightness called with state=%f", state);
+
+          if (id(from_device)) {
+            // Don't echo a device-originated brightness change back to it.
+            ESP_LOGD("legrand.dimmer", "Skipping setting brightness because signal came from device");
+            id(from_device) = false;
+            return;
+          }
+
+          if (id(legrand_known_on_state) == 0) {
+            // Don't send a brightness change if the device is off; it will ignore it.
+            ESP_LOGD("legrand.dimmer", "Skipping setting brightness because device is off");
+            return;
+          }
+
+          uint8_t level = static_cast<uint8_t>(state * 99.0f) + 1;
+          if (level > 100) {
+            level = 100;
+          }
+
+          if (level == id(legrand_known_level)) {
+            // Matches what the device already reported; skip so a physical
+            // brightness change doesn't get echoed straight back to it.
+            ESP_LOGD("legrand.dimmer", "Skipping setting brightness because level %u matches known level", level);
+            return;
+          }
+
+          id(legrand_known_level) = level;
+          uint8_t data[] = {0x55, 0xAA, 0x02, level};
+          ESP_LOGD("legrand.dimmer", "ESP → Device: Sending frame %s (Set Brightness)", format_hex_pretty(data, sizeof(data)).c_str());
+          id(uart_bus).write_array(data, sizeof(data));
+          delay(10);
+
+light:
+  - platform: monochromatic
+    id: dimmer_light
+    name: "Dimmer"
+    output: dimmer_brightness
+    restore_mode: RESTORE_DEFAULT_OFF
+    default_transition_length: 0s
+    gamma_correct: 1.0
+    on_turn_on:
+      - if:
+          condition:
+            lambda: return id(legrand_known_on_state) != 1;
+          then:
+            - lambda: |-
+                uint8_t data[] = {0x55, 0xAA, 0x01, 0x01};
+                ESP_LOGD("legrand.dimmer", "ESP → Device: Sending frame %s (Turn On)", format_hex_pretty(data, sizeof(data)).c_str());
+                id(uart_bus).write_array(data, sizeof(data));
+                delay(10);
+      - lambda: |-
+          id(legrand_known_on_state) = 1;
+    on_turn_off:
+      - if:
+          condition:
+            lambda: return id(legrand_known_on_state) != 0;
+          then:
+            - lambda: |-
+                uint8_t data[] = {0x55, 0xAA, 0x01, 0x00};
+                ESP_LOGD("legrand.dimmer", "ESP → Device: Sending frame %s (Turn Off)", format_hex_pretty(data, sizeof(data)).c_str());
+                id(uart_bus).write_array(data, sizeof(data));
+                delay(10);
+      - lambda: |-
+          id(legrand_known_on_state) = 0;
+
+script:
+  - id: factory_reset_script
+    mode: restart
+    then:
+      - logger.log: "Performing factory reset in 1 second"
+      - delay: 1s
+      - lambda: |-
+          // Trigger factory reset
+          id(factory_reset_button).press();
+
+# Physical button presses on the dimmer put the same 55 AA <cmd> <value>
+# frames on the wire in the device -> ESP direction (see PROTOCOL.md §2).
+# There's no terminator or checksum to hang a trigger off, so we poll the
+# bus ourselves and resync on the 55 AA preamble.
+interval:
+  - interval: 10ms
+    then:
+      - lambda: |-
+          while (id(uart_bus).available()) {
+            uint8_t byte;
+            if (!id(uart_bus).read_byte(&byte)) {
+              break;
+            }
+
+            auto &buf = id(legrand_rx_buffer);
+            buf.push_back(byte);
+
+            while (!buf.empty() && buf[0] != 0x55) {
+              buf.erase(buf.begin());
+            }
+            if (buf.size() >= 2 && buf[1] != 0xAA) {
+              buf.clear();
+              continue;
+            }
+            if (buf.size() < 4) {
+              continue;
+            }
+
+            uint8_t cmd = buf[2];
+            uint8_t value = buf[3];
+            buf.clear();
+
+            id(from_device) = true;
+
+            if (cmd == 0x01 && value == 0x01) {
+              id(legrand_known_on_state) = 1;
+
+              ESP_LOGD("legrand.dimmer", "Device → ESP: Received frame 55 AA %02X %02X (Turn On)", cmd, value);
+              id(dimmer_light).turn_on().set_transition_length(0).perform();
+            } else if (cmd == 0x01 && value == 0x00) {
+              id(legrand_known_on_state) = 0;
+
+              ESP_LOGD("legrand.dimmer", "Device → ESP: Received frame 55 AA %02X %02X (Turn Off)", cmd, value);
+              id(dimmer_light).turn_off().set_transition_length(0).perform();
+            } else if (cmd == 0x02 && value >= 1 && value <= 100) {
+              id(legrand_known_level) = value;
+
+              ESP_LOGD("legrand.dimmer", "Device → ESP: Received frame 55 AA %02X %02X (Set Brightness to %u%%)", cmd, value, value);
+              id(dimmer_light).make_call().set_brightness(value / 100.0f).set_transition_length(0).perform();
+            } else if (cmd == 0x03 && value == 0x00) {
+              id(factory_reset_script).execute();
+            } else {
+              ESP_LOGW("legrand.dimmer", "Device → ESP: Unrecognized frame 55 AA %02X %02X", cmd, value);
+
+              // Setting from_device to false here prevents the next write_action from being skipped,
+              // which is important if the device sends an unrecognized frame but the brightness is still changed physically.
+              id(from_device) = false;
+            }
+          }

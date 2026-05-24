@@ -1,0 +1,142 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # Weekly run against the latest ESPHome release, so breakage caused by
+    # ESPHome internals changing is noticed without waiting for a PR.
+    - cron: "0 6 * * 1"
+
+# Nothing here writes to the repo, so drop the default token down to read-only.
+permissions:
+  contents: read
+
+# Superseded pushes to a PR cancel their in-flight run; pushes to main and the
+# weekly scheduled run are left alone so every commit on main gets a result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  clang-format:
+    name: clang-format
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install clang-format
+        run: pip install clang-format==22.1.8
+      - name: Check formatting
+        run: |
+          find esphome/components \( -name '*.h' -o -name '*.cpp' \) -print0 \
+            | xargs -0 clang-format --dry-run -Werror
+
+  black:
+    name: black
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install Black
+        # Keep in sync with the version in CONTRIBUTING.md.
+        run: pip install black==26.10.1
+      - name: Check formatting
+        run: black --check --diff esphome/components
+
+  editorconfig:
+    name: editorconfig
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install editorconfig-checker
+        # Keep the version in sync with CONTRIBUTING.md.
+        env:
+          EC_VERSION: "3.11.1"
+          EC_SHA256: "5a37922963248451e88149251e49f6ae08f69717a3918202a51fe9945e19691e"
+        run: |
+          curl -fsSL -o /tmp/ec.tar.gz \
+            "https://github.com/editorconfig-checker/editorconfig-checker/releases/download/v${EC_VERSION}/ec-linux-amd64.tar.gz"
+          echo "${EC_SHA256}  /tmp/ec.tar.gz" | sha256sum --check
+          tar -xzf /tmp/ec.tar.gz -C /tmp bin/ec-linux-amd64
+          sudo install /tmp/bin/ec-linux-amd64 /usr/local/bin/editorconfig-checker
+      - name: Check files against .editorconfig
+        # With no file arguments every checked-in file is checked. The
+        # indent-size check is disabled because clang-format's Allman/Google
+        # style emits odd left-padding it would flag as "not a multiple of 2"
+        # (1-space access modifiers, continuation lines aligned to the open
+        # paren). C++ indentation is the clang-format job's business; the
+        # indent_size lines in .editorconfig are there to steer editors. Every
+        # other rule -- charset, final newline, line endings, trailing
+        # whitespace, tabs-vs-spaces, max_line_length -- stays enforced.
+        run: editorconfig-checker -disable-indent-size -format github-actions
+
+  config:
+    name: esphome config
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install ESPHome
+        run: pip install esphome
+      - name: Create CI secrets
+        # Must cover every key in secrets.yaml.example, or config validation
+        # fails with "Secret '<name>' not defined".
+        run: |
+          echo 'api_encryption_key: "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="' >> esphome/secrets.yaml
+          echo 'ap_password: "12345678"' >> esphome/secrets.yaml
+          echo 'ota_password: "87654321"' >> esphome/secrets.yaml
+      - name: Validate example configs
+        run: |
+          for f in esphome/example-*.yaml; do
+            echo "::group::$f"
+            esphome config "$f" > /dev/null
+            echo "::endgroup::"
+          done
+
+  compile:
+    name: esphome compile
+    runs-on: ubuntu-latest
+    # A cold PlatformIO cache makes the first ESP-IDF build slow; this is a
+    # hang guard, not a target.
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        # The configs that exercise the custom C++ components.
+        config:
+          - example-legrand-dimmer
+          - example-legrand-switch
+          - example-squared-dimmer
+          - example-squared-receptacle
+          - example-squared-switch
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install ESPHome
+        run: pip install esphome
+      - name: Create CI secrets
+        run: |
+          echo 'api_encryption_key: "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="' >> esphome/secrets.yaml
+          echo 'ap_password: "12345678"' >> esphome/secrets.yaml
+          echo 'ota_password: "87654321"' >> esphome/secrets.yaml
+      - name: Cache PlatformIO
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.platformio
+          key: platformio-${{ matrix.config }}-${{ hashFiles('esphome/**/*.yaml') }}
+          restore-keys: |
+            platformio-${{ matrix.config }}-
+            platformio-
+      - name: Compile firmware
+        run: esphome compile "esphome/${{ matrix.config }}.yaml"

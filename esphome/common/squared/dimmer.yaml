@@ -1,0 +1,98 @@
+substitutions:
+  sel_pin: GPIO18
+  cf_pin: GPIO4
+  cf1_pin: GPIO19
+  voltage_divider: "2156.705513229021"
+  current_resistor: "0.0018904042106619337"
+  current_multiply: "1.0099255590449427"
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+  project:
+    name: Switch-u-Ation.SQR226U1WHW
+    version: "1.0"
+
+esp32:
+  board: esp32dev
+  framework:
+    type: esp-idf
+    version: recommended
+
+external_components:
+  - source:
+      type: local
+      path: components
+
+api:
+  # The default (15min) restarts the device whenever Home Assistant is offline,
+  # which would disturb the load.
+  reboot_timeout: 0s
+
+wifi:
+  ap:
+    password: !secret ap_password
+
+ota:
+  platform: esphome
+  password: !secret ota_password
+
+captive_portal:
+
+time:
+  - platform: sntp
+    id: sntp_time
+    timezone: ${timezone | default('America/Los_Angeles')}
+    servers:
+      - ${ntp_server | default('pool.ntp.org')}
+      - time.cloudflare.com
+
+logger:
+
+button:
+  - platform: restart
+    id: restart_button
+    name: "Restart"
+  - platform: factory_reset
+    id: factory_reset_button
+
+sensor:
+  - platform: hlw8012
+    model: HLW8012
+    sel_pin:
+      number: ${sel_pin}
+      inverted: true
+    cf_pin: ${cf_pin}
+    cf1_pin: ${cf1_pin}
+    current:
+      name: "Current"
+      filters:
+        - multiply: ${current_multiply}
+    voltage:
+      name: "Voltage"
+    power:
+      name: "Power"
+    current_resistor: ${current_resistor}
+    voltage_divider: ${voltage_divider}
+    change_mode_every: 3
+    update_interval: 5s
+  - platform: uptime
+    type: seconds
+    name: "Uptime"
+  - platform: wifi_signal
+    name: "WiFi Signal Strength"
+    update_interval: 60s
+
+uart:
+  id: device_uart
+  tx_pin: GPIO17
+  rx_pin: GPIO16
+  baud_rate: 9600
+
+light:
+  - platform: squared
+    name: "Dimmer"
+    uart_id: device_uart
+    restore_mode: RESTORE_DEFAULT_OFF
+    gamma_correct: 0.0
+    default_transition_length: 0ms

@@ -1,0 +1,136 @@
+substitutions:
+  green_led_pin: GPIO0
+  red_led_pin: GPIO1
+  white_led_pin: GPIO10
+  toggle_button_pin: GPIO8
+  off_pin: GPIO4
+  on_pin: GPIO5
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+  project:
+    name: Switch-u-Ation.WWMRL10WH
+    version: "1.0"
+
+esp32:
+  variant: esp32c3
+  framework:
+    type: esp-idf
+    version: recommended
+
+api:
+  # The default (15min) restarts the device whenever Home Assistant is offline,
+  # which would disturb the load.
+  reboot_timeout: 0s
+
+wifi:
+  ap:
+    password: !secret ap_password
+
+ota:
+  platform: esphome
+  password: !secret ota_password
+
+captive_portal:
+
+time:
+  - platform: sntp
+    id: sntp_time
+    timezone: ${timezone | default('America/Los_Angeles')}
+    servers:
+      - ${ntp_server | default('pool.ntp.org')}
+      - time.cloudflare.com
+
+logger:
+
+preferences:
+  flash_write_interval: 1s
+
+status_led:
+  pin:
+    number: ${red_led_pin}
+    inverted: true
+
+sensor:
+  - platform: uptime
+    type: seconds
+    name: Uptime
+  - platform: wifi_signal
+    name: "WiFi Signal Strength"
+    update_interval: 60s
+
+output:
+  - platform: gpio
+    id: green_led
+    pin:
+      number: ${green_led_pin}
+      inverted: true
+  - platform: gpio
+    id: white_led
+    pin: ${white_led_pin}
+  - platform: gpio
+    id: relay_on_signal
+    pin: ${on_pin}
+  - platform: gpio
+    id: relay_off_signal
+    pin: ${off_pin}
+
+switch:
+  - platform: template
+    id: relay
+    name: Relay
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    turn_on_action:
+      - output.turn_on: relay_on_signal
+      - delay: 100ms
+      - output.turn_off: relay_on_signal
+      - output.turn_on: white_led
+    turn_off_action:
+      - output.turn_on: relay_off_signal
+      - delay: 100ms
+      - output.turn_off: relay_off_signal
+      - output.turn_off: white_led
+
+button:
+  - platform: restart
+    id: restart_button
+    name: "Restart"
+  - platform: factory_reset
+    id: factory_reset_button
+    internal: true # Hide from Home Assistant
+
+script:
+  - id: factory_reset_hold
+    mode: restart
+    then:
+      - delay: 20s
+      - logger.log: "Button held for 20s - performing factory reset"
+      - lambda: |-
+          // Trigger factory reset
+          id(factory_reset_button).press();
+
+binary_sensor:
+  - platform: gpio
+    id: toggle_button
+    name: "Toggle Button"
+    pin:
+        number: ${toggle_button_pin}
+        ignore_strapping_warning: true
+        inverted: true
+        mode:
+          input: true
+          pullup: true
+    filters:
+      - delayed_on: 10ms
+      - delayed_off: 10ms
+    on_press:
+      then:
+        - logger.log: "Button pressed"
+        - script.execute: factory_reset_hold
+    on_release:
+      then:
+        - logger.log: "Button released"
+        - switch.toggle: relay
+        - script.stop: factory_reset_hold
