@@ -21,6 +21,10 @@ esp32:
   framework:
     type: esp-idf
     version: recommended
+    advanced:
+      minimum_chip_revision: 3.1
+      flash_chip: generic
+      sram1_as_iram: true
 
 api:
   # The default (15min) restarts the device whenever Home Assistant is offline,
